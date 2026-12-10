@@ -1,159 +1,34 @@
-name: Build miatoll kernel with controller rumble
+name: Build Miatoll MIUI 14 Kernel
 
 on:
   workflow_dispatch:
-    inputs:
-      defconfig:
-        description: "Tree defconfig name (leave empty to auto-detect)"
-        required: false
-        default: ""
 
-defaults:
-  run:
-    shell: bash
+permissions:
+  contents: write
 
 jobs:
-  build:
+  build-kernel:
+    name: Build Kernel (AnyKernel3)
     runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [stockcfg, treecfg]
 
     steps:
-      - name: Get kernel source (this repo)
+      - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
+          submodules: recursive
           fetch-depth: 1
 
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip python-is-python3 device-tree-compiler
-
-      - name: Get Proton Clang (clang + arm64/arm32 binutils)
-        run: |
-          git clone --depth=1 https://github.com/kdrag0n/proton-clang "$HOME/clang"
-          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
-
-      - name: Configure (${{ matrix.variant }})
-        env:
-          DC_INPUT: ${{ github.event.inputs.defconfig }}
-        run: |
-          MAKE="make O=out ARCH=arm64 CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          mkdir -p out
-
-          if [ "${{ matrix.variant }}" = "stockcfg" ]; then
-            if [ ! -f stock_config ]; then
-              echo "::error::File 'stock_config' not found in the repo root. Upload it first."
-              exit 1
-            fi
-            cp stock_config out/.config
-          else
-            DC="$DC_INPUT"
-            if [ -z "$DC" ]; then
-              DC=$(cd arch/arm64/configs && find . -name '*_defconfig' | sed 's|^\./||' \
-                   | grep -iE 'miatoll|sm6250|atoll|curtana|excalibur' | head -1 || true)
-            fi
-            if [ -z "$DC" ]; then
-              echo "::error::No miatoll defconfig found. Available configs:"
-              find arch/arm64/configs -name '*_defconfig'
-              exit 1
-            fi
-            echo "Using defconfig: $DC"
-            $MAKE "$DC"
-          fi
-
-          scripts/config --file out/.config \
-            -e INPUT_FF_MEMLESS \
-            -e INPUT_JOYSTICK -e JOYSTICK_XPAD -e JOYSTICK_XPAD_FF \
-            -e HID_SONY -e SONY_FF \
-            -e HID_PLAYSTATION -e PLAYSTATION_FF \
-            -e HID_MICROSOFT \
-            -e HID_NINTENDO -e NINTENDO_FF \
-            -e HID_DRAGONRISE -e DRAGONRISE_FF \
-            -e HID_GREENASIA -e GREENASIA_FF \
-            -e HID_ZEROPLUS -e ZEROPLUS_FF \
-            -e HID_BETOP_FF -e HID_PID \
-            -e UHID -e INPUT_UINPUT
-          scripts/config --file out/.config -d MODULE_SIG_FORCE -d LOCALVERSION_AUTO
-
-          $MAKE olddefconfig
-
-          echo "===== Rumble-related config after olddefconfig ====="
-          grep -E 'FF_MEMLESS|_FF=|HID_SONY|HID_PLAYSTATION|JOYSTICK_XPAD|HID_MICROSOFT|MODULE_SIG_FORCE|UHID' out/.config || true
-          grep -q '^CONFIG_INPUT_FF_MEMLESS=y' out/.config || { echo "::error::INPUT_FF_MEMLESS did not stick"; exit 1; }
-
-      - name: Compile
-        run: |
-          set -o pipefail
-          make -j"$(nproc --all)" O=out ARCH=arm64 \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            2>&1 | tee build.log
-
-      - name: Package flashable AnyKernel3 zip
-        run: |
-          IMG=""
-          for f in Image.gz Image.gz-dtb Image; do
-            if [ -f "out/arch/arm64/boot/$f" ]; then IMG="out/arch/arm64/boot/$f"; break; fi
-          done
-          [ -n "$IMG" ] || { echo "::error::No kernel image produced"; exit 1; }
-          echo "Kernel image: $IMG"
-
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
-          rm -rf ak3/.git ak3/.github ak3/README.md
-          cp "$IMG" ak3/
-
-          cat > ak3/anykernel.sh <<'EOF'
-          ### AnyKernel3 Ramdisk Mod Script
-          ## osm0sis @ xda-developers
-
-          ### AnyKernel setup
-          properties() { '
-          kernel.string=miatoll rumble kernel
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=0
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=excalibur
-          device.name2=curtana
-          device.name3=joyeuse
-          device.name4=gram
-          device.name5=miatoll
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
-
-          ### AnyKernel install
-          BLOCK=/dev/block/bootdevice/by-name/boot;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          patch_vbmeta_flag=auto;
-
-          . tools/ak3-core.sh;
-
-          split_boot;
-          flash_boot;
-          EOF
-
-          cd ak3
-          zip -r9 "../miatoll-rumble-${{ matrix.variant }}.zip" . -x '.git*'
-
-      - name: Upload flashable zip + config + log
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Build Kernel with dabao1955 Action
+        uses: dabao1955/kernel_build_action@main
         with:
-          name: rumble-${{ matrix.variant }}
-          path: |
-            miatoll-rumble-${{ matrix.variant }}.zip
-            out/.config
-            build.log
-          if-no-files-found: warn
+          kernel-url: .
+          config: vendor/xiaomi/miatoll_defconfig
+          arch: arm64
+          aosp-clang: true
+          aosp-clang-version: "r383902"
+          aosp-gcc: true
+          android-version: "12"
+          extra-cmd: "LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
+          anykernel3: true
+          ccache: true
+          release: false
